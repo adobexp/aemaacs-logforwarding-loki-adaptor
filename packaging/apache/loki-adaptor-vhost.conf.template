@@ -1,0 +1,57 @@
+# Public HTTPS endpoint for AEMaaCS Log Forwarding -> aemaacs-loki-adaptor.
+#
+# Rendered by install.sh (INSTALL_APACHE_VHOST=true), which replaces:
+#   @SERVER_NAME@    APACHE_SERVER_NAME     public host name used in logForwarding.yaml
+#   @SSL_CERT_FILE@  APACHE_SSL_CERT_FILE   certificate covering that host name
+#   @SSL_KEY_FILE@   APACHE_SSL_KEY_FILE    its private key
+#   @ADAPTOR_PORT@   server.port of the adaptor (default 8687)
+#
+# - No Basic Auth: AEMaaCS sends a single auth header, which the adaptor validates.
+# - Only the adaptor's public paths are proxied; everything else gets 403, so nothing else
+#   on this host (for example Loki) is reachable through this virtual host.
+# - Install it under a file name that sorts after your existing vhosts so it does not become
+#   the default (first) *:443 / *:80 virtual host.
+
+<VirtualHost *:443>
+    ServerName @SERVER_NAME@
+
+    SSLEngine on
+    SSLCertificateFile    @SSL_CERT_FILE@
+    SSLCertificateKeyFile @SSL_KEY_FILE@
+
+    LogLevel warn
+    ErrorLog  /var/log/httpd/aemaacs-loki-adaptor-error.log
+    CustomLog /var/log/httpd/aemaacs-loki-adaptor-access.log combined
+
+    # 64 MiB, matching server.maxBodyBytes in the adaptor.
+    LimitRequestBody 67108864
+
+    ProxyRequests     Off
+    ProxyPreserveHost On
+    ProxyTimeout      60
+    RequestHeader set X-Forwarded-Proto "https"
+
+    ProxyPass        /aemaacs/logs http://127.0.0.1:@ADAPTOR_PORT@/aemaacs/logs
+    ProxyPassReverse /aemaacs/logs http://127.0.0.1:@ADAPTOR_PORT@/aemaacs/logs
+    ProxyPass        /.well-known/fastly/logging/challenge http://127.0.0.1:@ADAPTOR_PORT@/.well-known/fastly/logging/challenge
+    ProxyPass        /health http://127.0.0.1:@ADAPTOR_PORT@/health
+
+    # Deny everything, then allow only the three adaptor paths.
+    <Location />
+        Require all denied
+    </Location>
+    <LocationMatch "^/(aemaacs/logs(/.*)?|\.well-known/fastly/logging/challenge|health)$">
+        Require all granted
+    </LocationMatch>
+
+    Header always set Strict-Transport-Security "max-age=63072000; includeSubDomains"
+    Header always set X-Content-Type-Options nosniff
+</VirtualHost>
+
+# Plain HTTP: permanent redirect to HTTPS (308 keeps the POST method). AEMaaCS Log
+# Forwarding only supports https:// URLs, so the token never travels unencrypted.
+<VirtualHost *:80>
+    ServerName @SERVER_NAME@
+    RewriteEngine On
+    RewriteRule ^ https://%{HTTP_HOST}%{REQUEST_URI} [L,R=308]
+</VirtualHost>

@@ -1,0 +1,32 @@
+[Unit]
+Description=AEMaaCS Log Forwarding to Loki adaptor
+Documentation=https://github.com/adobexp/aemaacs-logforwarding-loki-adaptor
+After=network-online.target loki.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=aemaacs-loki
+Group=aemaacs-loki
+EnvironmentFile=/etc/aemaacs-loki-adaptor/adaptor.env
+ExecStart=/usr/bin/java -Xms128m -Xmx1g -XX:+ExitOnOutOfMemoryError \
+    -jar /opt/aemaacs-loki-adaptor/current/aemaacs-logforwarding-loki-adaptor.jar \
+    /etc/aemaacs-loki-adaptor/adaptor.properties
+# Java exits with 143 on SIGTERM after the shutdown hook has drained the queue.
+SuccessExitStatus=143
+TimeoutStopSec=40
+Restart=on-failure
+RestartSec=5
+LimitNOFILE=65536
+
+# Hardening
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectControlGroups=true
+ReadWritePaths=/var/lib/aemaacs-loki-adaptor
+
+[Install]
+WantedBy=multi-user.target

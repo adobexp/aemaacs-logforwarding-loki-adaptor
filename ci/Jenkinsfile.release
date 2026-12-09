@@ -1,0 +1,102 @@
+// Job-1: aemaacs-loki-adaptor-release
+//
+// Releases the adaptor from main:
+//   1. mvn release:prepare - runs the tests, tags vX.Y.Z, bumps to the next -SNAPSHOT, pushes both
+//   2. builds the tagged version
+//   3. publishes a GitHub Release with the deployable tar.gz, the jar and SHA256SUMS
+//
+// Jenkins credentials used:
+//   github-adobexp-ssh            SSH key with push access to adobexp/aemaacs-logforwarding-loki-adaptor
+//   github-adobexp-release-token  Secret text: GitHub token with "Contents: read and write" on the repo
+// Agent requirements: git, JDK 11+, Maven 3.9+, curl, python3.
+
+pipeline {
+    agent any
+
+    options {
+        timestamps()
+        disableConcurrentBuilds()
+        buildDiscarder(logRotator(numToKeepStr: '20'))
+        timeout(time: 30, unit: 'MINUTES')
+    }
+
+    parameters {
+        string(name: 'RELEASE_VERSION', defaultValue: '',
+               description: 'Version to release, e.g. 1.0.0. Leave empty to release the current SNAPSHOT version.')
+        string(name: 'DEVELOPMENT_VERSION', defaultValue: '',
+               description: 'Next development version, e.g. 1.1.0-SNAPSHOT. Leave empty for the next patch version.')
+    }
+
+    environment {
+        GITHUB_REPOSITORY = 'adobexp/aemaacs-logforwarding-loki-adaptor'
+        GIT_URL           = 'git@github.com:adobexp/aemaacs-logforwarding-loki-adaptor.git'
+    }
+
+    stages {
+        stage('Checkout main') {
+            steps {
+                deleteDir()
+                withCredentials([sshUserPrivateKey(credentialsId: 'github-adobexp-ssh', keyFileVariable: 'GIT_KEY')]) {
+                    sh '''
+                        export GIT_SSH_COMMAND="ssh -i $GIT_KEY -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new"
+                        git clone --branch main "$GIT_URL" .
+                        git config user.name  "Jenkins"
+                        git config user.email "jenkins@adobedam.com"
+                    '''
+                }
+            }
+        }
+
+        stage('Prepare release (test, tag, bump)') {
+            steps {
+                withCredentials([sshUserPrivateKey(credentialsId: 'github-adobexp-ssh', keyFileVariable: 'GIT_KEY')]) {
+                    sh '''
+                        export GIT_SSH_COMMAND="ssh -i $GIT_KEY -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new"
+                        ARGS=""
+                        [ -n "$RELEASE_VERSION" ]     && ARGS="$ARGS -DreleaseVersion=$RELEASE_VERSION"
+                        [ -n "$DEVELOPMENT_VERSION" ] && ARGS="$ARGS -DdevelopmentVersion=$DEVELOPMENT_VERSION"
+                        mvn -B -ntp release:prepare $ARGS
+                    '''
+                }
+                script {
+                    env.RELEASE_TAG = sh(returnStdout: true, script: "sed -n 's/^scm.tag=//p' release.properties").trim()
+                    if (!env.RELEASE_TAG) {
+                        error('release.properties has no scm.tag')
+                    }
+                    env.RELEASED_VERSION = env.RELEASE_TAG.replaceFirst('^v', '')
+                    currentBuild.displayName = "#${env.BUILD_NUMBER} ${env.RELEASE_TAG}"
+                }
+            }
+        }
+
+        stage('Build released version') {
+            steps {
+                sh '''
+                    git checkout --quiet "$RELEASE_TAG"
+                    mvn -B -ntp clean package -DskipTests
+                '''
+            }
+        }
+
+        stage('Publish GitHub Release') {
+            steps {
+                withCredentials([string(credentialsId: 'github-adobexp-release-token', variable: 'GH_TOKEN')]) {
+                    sh 'bash ci/github-release.sh "$RELEASED_VERSION"'
+                }
+            }
+        }
+    }
+
+    post {
+        success {
+            archiveArtifacts artifacts: 'target/*-dist.tar.gz, target/aemaacs-logforwarding-loki-adaptor-*.jar, target/SHA256SUMS',
+                             excludes: 'target/original-*'
+            script {
+                currentBuild.description = "https://github.com/${env.GITHUB_REPOSITORY}/releases/tag/${env.RELEASE_TAG}"
+            }
+        }
+        always {
+            sh 'rm -f release.properties pom.xml.releaseBackup || true'
+        }
+    }
+}
