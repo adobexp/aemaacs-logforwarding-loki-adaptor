@@ -6,7 +6,7 @@
 
     <groupId>com.adobexp.aemaacs</groupId>
     <artifactId>aemaacs-logforwarding-loki-adaptor</artifactId>
-    <version>1.0.2-SNAPSHOT</version>
+    <version>1.0.2</version>
     <packaging>jar</packaging>
 
     <name>AEMaaCS Log Forwarding - Loki Adaptor</name>
