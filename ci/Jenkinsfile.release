@@ -271,7 +271,7 @@ pipeline {
 
     post {
         failure {
-            echo "FAILURE: job failed at stage '${env.STAGE_NAME}'."
+            echo 'FAILURE: see the first failed stage above. Stages before "Release commit and tag" change nothing in the repository.'
         }
     }
 }
