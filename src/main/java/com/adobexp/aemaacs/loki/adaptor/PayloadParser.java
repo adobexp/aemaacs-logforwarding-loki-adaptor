@@ -9,10 +9,14 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.TreeMap;
 
+import com.fasterxml.jackson.core.JsonGenerator;
 import com.fasterxml.jackson.core.JsonParser;
+import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.databind.DeserializationFeature;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.MappingIterator;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.cfg.JsonNodeFeature;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 
 /**
@@ -32,8 +36,11 @@ import com.fasterxml.jackson.databind.node.ObjectNode;
  *       are structured JSON) the entry itself, minus the metadata turned into labels, is sent
  *       as compact JSON;</li>
  *   <li>timestamp: explicit field, else parsed from the line, else receive time - clamped to a
- *       window Loki accepts so one odd entry can't get a whole batch rejected.</li>
+ *       window Loki accepts so one odd entry can't get a whole batch rejected;</li>
+ *   <li>level: a {@code level} label (see {@link LogShaper}), and with {@code line.reformat} the
+ *       line is shaped like the in-AEM appender's ({@code *INFO* [thread] logger message}).</li>
  * </ul>
+ * Adobe's connectivity check ({@code {"ping": "..."}}) is accepted but not forwarded.
  */
 public final class PayloadParser {
 
@@ -46,8 +53,13 @@ public final class PayloadParser {
     static final List<String> WRAPPER_FIELDS = List.of(
             "logs", "records", "entries", "events", "data");
 
+    // Adobe sends "date" as epoch seconds with a fraction (1796806537.241). Read numbers as exact
+    // decimals so they are neither re-printed as 1.796806537241E9 nor lose precision.
     private static final ObjectMapper MAPPER = new ObjectMapper()
-            .configure(JsonParser.Feature.ALLOW_COMMENTS, false);
+            .configure(JsonParser.Feature.ALLOW_COMMENTS, false)
+            .configure(DeserializationFeature.USE_BIG_DECIMAL_FOR_FLOATS, true)
+            .configure(JsonNodeFeature.STRIP_TRAILING_BIGDECIMAL_ZEROES, false)
+            .configure(JsonGenerator.Feature.WRITE_BIGDECIMAL_AS_PLAIN, true);
 
     private final AdaptorConfig cfg;
 
@@ -138,6 +150,9 @@ public final class PayloadParser {
             sourceType = headerSourceType.trim();
         }
         if (sourceType == null) {
+            if (isPing(item)) {
+                return null;
+            }
             sourceType = "unknown";
         }
         final String st = sourceType.toLowerCase(Locale.ROOT);
@@ -152,6 +167,7 @@ public final class PayloadParser {
         labels.put(cfg.sourceTypeLabel, st);
 
         String line;
+        boolean structured = false;
         long ts = -1;
         if (item.isObject()) {
             for (Map.Entry<String, String> m : cfg.fieldLabels.entrySet()) {
@@ -167,7 +183,8 @@ public final class PayloadParser {
                     copy.remove(sourceTypeField);
                 }
                 copy.remove(cfg.fieldLabels.keySet());
-                line = copy.toString();
+                line = toJson(copy);
+                structured = true;
             }
             final String tsText = firstText(item, TIMESTAMP_FIELDS);
             if (tsText != null) {
@@ -180,8 +197,27 @@ public final class PayloadParser {
             ts = TimestampExtractor.fromLine(line);
         }
         ts = clamp(ts, receivedAtNanos);
+        if (!cfg.levelLabel.isEmpty()) {
+            labels.put(cfg.levelLabel, LogShaper.level(item, line, cfg.levelDefault));
+        }
+        if (cfg.lineReformat && !structured) {
+            line = LogShaper.reshape(st, item, line);
+        }
 
         return new LogEntry(Collections.unmodifiableMap(labels), ts, truncate(stripTrailingNewline(line)));
+    }
+
+    /** Adobe's endpoint check: a lone {@code {"ping": "<epoch>"}} object. */
+    private static boolean isPing(JsonNode item) {
+        return item.isObject() && item.size() == 1 && item.has("ping");
+    }
+
+    private static String toJson(JsonNode node) {
+        try {
+            return MAPPER.writeValueAsString(node);
+        } catch (JsonProcessingException e) {
+            return node.toString();
+        }
     }
 
     private long clamp(long ts, long now) {
@@ -209,6 +245,9 @@ public final class PayloadParser {
             }
             if (v.isTextual()) {
                 return v.asText();
+            }
+            if (v.isBigDecimal()) {
+                return v.decimalValue().toPlainString();
             }
             if (v.isNumber()) {
                 return v.asText();

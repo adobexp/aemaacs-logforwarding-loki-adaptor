@@ -28,6 +28,9 @@ import java.util.regex.Pattern;
  */
 public final class TimestampExtractor {
 
+    /** Epoch seconds/millis/nanos, with an optional fraction or exponent (1.796806537241E9). */
+    private static final Pattern EPOCH_NUMBER = Pattern.compile("\\d+(?:\\.\\d*)?(?:[eE][+-]?\\d+)?");
+
     private static final Pattern AEM_JAVA = Pattern.compile(
             "^(\\d{2}\\.\\d{2}\\.\\d{4} \\d{2}:\\d{2}:\\d{2}\\.\\d{3})");
     private static final DateTimeFormatter AEM_JAVA_FMT =
@@ -53,7 +56,7 @@ public final class TimestampExtractor {
         if (t.isEmpty()) {
             return -1;
         }
-        if (t.chars().allMatch(c -> c >= '0' && c <= '9' || c == '.')) {
+        if (EPOCH_NUMBER.matcher(t).matches()) {
             try {
                 return fromEpochNumber(t);
             } catch (NumberFormatException | ArithmeticException e) {
@@ -82,8 +85,7 @@ public final class TimestampExtractor {
         if (n.signum() <= 0) {
             return -1;
         }
-        final int dot = raw.indexOf('.');
-        final int digits = (dot < 0 ? raw : raw.substring(0, dot)).length();
+        final int digits = n.setScale(0, RoundingMode.DOWN).toPlainString().length();
         final int scale = digits <= 10 ? 9 : digits <= 13 ? 6 : digits <= 16 ? 3 : 0;
         return n.movePointRight(scale).setScale(0, RoundingMode.DOWN).longValueExact();
     }

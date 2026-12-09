@@ -42,7 +42,7 @@ class PayloadParserTest {
         assertEquals(2, r.entries.size());
         final LogEntry a = r.entries.get(0);
         assertEquals(Map.of("source", "aemaacs", "log", "aemhttpdaccess", "tier", "publish", "env_type", "dev",
-                "program_id", "12314", "env_id", "1242"), a.labels);
+                "program_id", "12314", "env_id", "1242", "level", "INFO"), a.labels);
         assertFalse(a.line.endsWith("\n"), "trailing newline stripped");
         // The 2020 timestamp is older than the accepted window, so receive time is used instead.
         assertTrue(a.timestampNanos > TimestampExtractor.toNanos(Instant.parse("2025-01-01T00:00:00Z")));
@@ -121,6 +121,92 @@ class PayloadParserTest {
         final PayloadParser.Result r = parse(config(Map.of()), "[\"line one\",\"line two\"]", "aemerror");
         assertEquals("line one", r.entries.get(0).line);
         assertEquals("aemerror", r.entries.get(1).labels.get("log"));
+    }
+
+    // ---- real AEMaaCS payload shapes (captured from a dev environment)
+
+    private static long epochSeconds(Instant i) {
+        return i.getEpochSecond();
+    }
+
+    @Test
+    void aemErrorLineLosesTimestampAndPodPrefixAndGetsLevelAndHost() throws IOException {
+        final Instant t = Instant.now().minusSeconds(5);
+        final String json = "[{\"date\":" + epochSeconds(t) + ".241,\"aem_env_id\":\"1234567\",\"aem_tier\":\"author\","
+                + "\"aem_env_type\":\"dev\",\"pod_name\":\"cm-p1-e2-aem-author-abc\",\"level\":\"WARN\","
+                + "\"file_path\":\"/var/log/aem/error.log\",\"sourcetype\":\"aemerror\",\"aem_program_id\":\"12345\","
+                + "\"msg\":\"09.12.2026 08:55:37.241 [cm-p1-e2-aem-author-abc] *WARN* [sling-default-2] "
+                + "com.example.Foo Something odd\"}]";
+        final LogEntry e = parse(config(Map.of()), json, null).entries.get(0);
+        assertEquals("*WARN* [sling-default-2] com.example.Foo Something odd", e.line);
+        assertEquals("WARN", e.labels.get("level"));
+        assertEquals("cm-p1-e2-aem-author-abc", e.labels.get("host"));
+        assertEquals(t.getEpochSecond() * 1_000_000_000L + 241_000_000L, e.timestampNanos, "exact event time");
+    }
+
+    @Test
+    void aemErrorLevelFromLineWhenFieldMissing() throws IOException {
+        final String json = "[\"09.12.2026 08:55:37.241 [pod] *ERROR* [main] com.example.Bar boom\"]";
+        final LogEntry e = parse(config(Map.of()), json, "aemerror").entries.get(0);
+        assertEquals("ERROR", e.labels.get("level"));
+        assertEquals("*ERROR* [main] com.example.Bar boom", e.line);
+    }
+
+    @Test
+    void httpdErrorKeepsModuleLevelPidAndClientInLine() throws IOException {
+        final String json = "[{\"date\":" + epochSeconds(Instant.now()) + ".324233,\"message\":\"AH01873: Init: "
+                + "Session Cache is not configured\",\"aem_tier\":\"publish\",\"level\":\"ssl:warn\","
+                + "\"sourcetype\":\"httpderror\",\"pod_name\":\"p1\",\"pid\":\"1:tid 1\",\"client\":\"10.0.0.1\"}]";
+        final LogEntry e = parse(config(Map.of()), json, null).entries.get(0);
+        assertEquals("[ssl:warn] [pid 1:tid 1] [client 10.0.0.1] AH01873: Init: Session Cache is not configured",
+                e.line);
+        assertEquals("WARN", e.labels.get("level"));
+    }
+
+    @Test
+    void apacheLevelsMapToAemLevels() {
+        assertEquals("ERROR", LogShaper.normalise("core:crit"));
+        assertEquals("ERROR", LogShaper.normalise("error"));
+        assertEquals("WARN", LogShaper.normalise("dispatcher:warn"));
+        assertEquals("INFO", LogShaper.normalise("mpm_worker:notice"));
+        assertEquals("DEBUG", LogShaper.normalise("managed_rewrite_maps:debug"));
+        assertEquals("TRACE", LogShaper.normalise("core:trace3"));
+        assertEquals(null, LogShaper.normalise("whatever"));
+    }
+
+    @Test
+    void accessStyleEntriesGetLevelFromStatusAndPlainDate() throws IOException {
+        final long sec = epochSeconds(Instant.now());
+        final String json = "[{\"date\":" + sec + ".0,\"pod_name\":\"p1\",\"code\":\"503\",\"method\":\"GET\","
+                + "\"path\":\"/x\",\"sourcetype\":\"aemdispatcher\",\"aem_tier\":\"publish\"},"
+                + "{\"date\":" + sec + ".0,\"code\":\"404\",\"sourcetype\":\"httpdaccess\"},"
+                + "{\"date\":" + sec + ".0,\"code\":\"200\",\"sourcetype\":\"aemaccess\"},"
+                + "{\"date\":" + sec + ".0,\"request_id\":\"7\",\"sourcetype\":\"aemrequest\"}]";
+        final List<LogEntry> es = parse(config(Map.of()), json, null).entries;
+        assertEquals(List.of("ERROR", "WARN", "INFO", "INFO"),
+                List.of(es.get(0).labels.get("level"), es.get(1).labels.get("level"),
+                        es.get(2).labels.get("level"), es.get(3).labels.get("level")));
+        final LogEntry d = es.get(0);
+        assertTrue(d.line.startsWith("{\"date\":" + sec + ".0,"), d.line);
+        assertFalse(d.line.contains("E9") || d.line.contains("pod_name") || d.line.contains("aem_tier"), d.line);
+        assertEquals(sec * 1_000_000_000L, d.timestampNanos, "event time, not receive time");
+    }
+
+    @Test
+    void adobePingIsNotForwarded() throws IOException {
+        final PayloadParser.Result r = parse(config(Map.of()), "{\"ping\": \"1796806430\"}", null);
+        assertEquals(1, r.received);
+        assertEquals(0, r.entries.size());
+    }
+
+    @Test
+    void levelLabelAndReformatCanBeSwitchedOff() throws IOException {
+        final String json = "[{\"sourcetype\":\"aemerror\",\"level\":\"INFO\","
+                + "\"msg\":\"09.12.2026 08:55:37.241 [pod] *INFO* [main] c.F hi\"}]";
+        final LogEntry e = parse(config(Map.of("labels.level", "", "line.reformat", "false")), json, null)
+                .entries.get(0);
+        assertFalse(e.labels.containsKey("level"));
+        assertEquals("09.12.2026 08:55:37.241 [pod] *INFO* [main] c.F hi", e.line);
     }
 
     private static String clf(Instant i) {

@@ -59,6 +59,9 @@ public final class AdaptorConfig {
     public final Map<String, String> staticLabels;
     public final Map<String, String> fieldLabels;
     public final String sourceTypeLabel;
+    public final String levelLabel;
+    public final String levelDefault;
+    public final boolean lineReformat;
     public final int lineMaxBytes;
     public final long maxTimestampAgeMs;
     public final long maxTimestampFutureMs;
@@ -97,8 +100,15 @@ public final class AdaptorConfig {
 
         staticLabels = keyValues(str(v, "labels.static", "source=aemaacs"), "=");
         fieldLabels = keyValues(str(v, "labels.fromFields",
-                "aem_tier:tier,aem_env_type:env_type,aem_program_id:program_id,aem_env_id:env_id"), ":");
+                "aem_tier:tier,aem_env_type:env_type,aem_program_id:program_id,aem_env_id:env_id,pod_name:host"), ":");
         sourceTypeLabel = str(v, "labels.sourceType", "log");
+        levelLabel = str(v, "labels.level", "level");
+        final String defLevel = LogShaper.normalise(str(v, "level.default", "INFO"));
+        if (defLevel == null) {
+            throw new IllegalArgumentException("level.default must be one of ERROR, WARN, INFO, DEBUG, TRACE");
+        }
+        levelDefault = defLevel;
+        lineReformat = bool(v, "line.reformat", true);
         lineMaxBytes = intVal(v, "line.maxBytes", 256_000, 256, 10_000_000);
         maxTimestampAgeMs = longVal(v, "timestamp.maxAgeMs", 6L * 24 * 3600 * 1000, 60_000, Long.MAX_VALUE);
         maxTimestampFutureMs = longVal(v, "timestamp.maxFutureMs", 10L * 60 * 1000, 0, Long.MAX_VALUE);
@@ -152,7 +162,8 @@ public final class AdaptorConfig {
             "loki.url", "loki.username", "loki.password", "loki.tenant", "loki.batchMaxEntries",
             "loki.batchMaxBytes", "loki.batchMaxWaitMs", "loki.queueCapacity", "loki.pusherThreads",
             "loki.retryMaxAttempts", "loki.retryMaxBackoffMs", "loki.requestTimeoutMs",
-            "labels.static", "labels.fromFields", "labels.sourceType", "line.maxBytes",
+            "labels.static", "labels.fromFields", "labels.sourceType", "labels.level", "level.default",
+            "line.reformat", "line.maxBytes",
             "timestamp.maxAgeMs", "timestamp.maxFutureMs",
             "filter.includeSourceTypes", "filter.excludeSourceTypes",
             "capture.dir", "capture.maxPayloads");
@@ -166,6 +177,8 @@ public final class AdaptorConfig {
                 + ", batch=" + batchMaxEntries + "/" + batchMaxBytes + "B/" + batchMaxWaitMs + "ms"
                 + ", queue=" + queueCapacity + ", pushers=" + pusherThreads
                 + ", staticLabels=" + staticLabels + ", fieldLabels=" + fieldLabels
+                + ", levelLabel=" + (levelLabel.isEmpty() ? "<off>" : levelLabel + " (default " + levelDefault + ")")
+                + ", lineReformat=" + lineReformat
                 + ", include=" + includeSourceTypes + ", exclude=" + excludeSourceTypes
                 + (captureMaxPayloads > 0 && !captureDir.isEmpty()
                     ? ", capture=" + captureMaxPayloads + " payload(s) to " + captureDir : "");

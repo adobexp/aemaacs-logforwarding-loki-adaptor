@@ -13,6 +13,13 @@ class TimestampExtractorTest {
     }
 
     @Test
+    void epochSecondsInScientificNotation() {
+        assertEquals(ns("2026-12-09T08:55:37.241Z"), TimestampExtractor.fromValue("1.796806537241E9"));
+        assertEquals(ns("2026-12-09T08:55:37.241Z"), TimestampExtractor.fromValue("1796806537.241"));
+        assertEquals(ns("2026-12-09T08:55:37.241Z"), TimestampExtractor.fromValue("1796806537241"));
+    }
+
+    @Test
     void aemJavaErrorLine() {
         assertEquals(ns("2020-06-22T18:33:30.120Z"), TimestampExtractor.fromLine(
                 "22.06.2020 18:33:30.120 [cm-p12345-e6789-aem-author-86657cbb55-xrnzq] *ERROR* [qtp501076283-1809] x.Y msg"));

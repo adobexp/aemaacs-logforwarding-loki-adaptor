@@ -191,7 +191,8 @@ class EndToEndTest {
         assertEquals("dev", stream.get("env_type").asText());
         assertEquals("42", stream.get("env_id").asText());
         assertEquals("7", stream.get("program_id").asText());
-        assertEquals(6, stream.size());
+        assertEquals("INFO", stream.get("level").asText());
+        assertEquals(7, stream.size());
     }
 
     @Test

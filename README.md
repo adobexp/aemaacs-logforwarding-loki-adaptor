@@ -26,21 +26,40 @@ Loki  127.0.0.1:3100/loki/api/v1/push
 |---|---|
 | `source` | `aemaacs` |
 | `service_name` | `aemaacs` |
-| `log` | AEMaaCS log type: `aemerror`, `aemrequest`, `aemaccess`, `aemdispatcher`, `aemhttpdaccess`, `aemhttpderror`, `aemcdn` |
-| `tier` | `author`, `publish` or `preview` |
+| `log` | AEMaaCS log type as Adobe sends it: `aemerror`, `aemrequest`, `aemaccess`, `aemdispatcher`, `httpdaccess`, `httpderror`, `aemcdn` |
+| `level` | `ERROR`, `WARN`, `INFO`, `DEBUG` or `TRACE` (see below) |
+| `tier` | `author`, `publish`, `golden-publish` or `preview` |
 | `env_type` | `dev`, `stage` or `prod` |
 | `program_id`, `env_id` | Cloud Manager program and environment ids |
+| `host` | Pod name, e.g. `cm-p1-e2-aem-publish-69b5688445-ph6j9` |
 
-The log line is the original AEMaaCS line. CDN entries, which are structured, are sent as
-compact JSON. The timestamp is taken from the entry or parsed from the line, and falls back to
-the receive time.
+`level` and `host` match the labels the in-AEM Loki appender uses, so Grafana colours,
+filters and groups forwarded logs the same way. The level comes from, in order:
+
+1. the entry's `level` field. Apache error levels collapse onto the AEM ones: `emerg`, `alert`, `crit` and `error` become `ERROR`; `warn` becomes `WARN`; `notice` and `info` become `INFO`; `debug` becomes `DEBUG`; `trace1` to `trace8` become `TRACE`. A module prefix such as `ssl:` is ignored.
+2. the `*LEVEL*` marker in an AEM log line.
+3. the HTTP status, for access, request and dispatcher logs: 5xx is `ERROR`, 4xx is `WARN`, and anything else is `INFO`.
+4. `level.default`, which is `INFO`.
+
+The log line (`line.reformat=true`, the default):
+
+| Log | Line in Loki |
+|---|---|
+| `aemerror` | `*WARN* [thread] logger message`. The leading timestamp and pod name are dropped; they are in the entry time and the `host` label. |
+| `httpderror` | `[ssl:warn] [pid 1:tid 1] [client 1.2.3.4] message`. Adobe sends the module, level, pid and client as separate fields; they are put back in front of the message. |
+| `aemaccess`, `aemrequest`, `aemdispatcher`, `httpdaccess`, `aemcdn` | The structured entry as compact JSON, minus the fields that became labels. Use `\| json` to query it. |
+
+The entry time is Adobe's `date` field (epoch seconds, kept to the microsecond), else parsed
+from the line, else the receive time. Adobe's connectivity check (`{"ping": "..."}`) is
+accepted but not forwarded.
 
 Example queries:
 
 ```logql
-{source="aemaacs", log="aemhttpdaccess", tier="publish", env_type="prod"}
-{source="aemaacs", log="aemdispatcher"} |= "action miss"
-{source="aemaacs", log="aemcdn"} | json | cache="MISS"
+{source="aemaacs", log="aemerror", env_type="prod", level=~"ERROR|WARN"}
+{source="aemaacs", log="httpdaccess", tier="publish"} | json | code >= 500
+{source="aemaacs", log="aemdispatcher"} | json | cache="miss"
+sum by (level) (count_over_time({source="aemaacs", log="aemerror"}[5m]))
 ```
 
 ## Endpoints
