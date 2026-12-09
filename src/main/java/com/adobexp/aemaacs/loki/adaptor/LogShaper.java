@@ -24,9 +24,13 @@ import com.fasterxml.jackson.databind.JsonNode;
  */
 final class LogShaper {
 
-    /** {@code 09.12.2026 08:55:37.241 [pod-name] } in front of {@code *INFO* [thread] ...}. */
+    /**
+     * {@code 09.12.2026 08:55:37.241 [pod-name] *INFO* } in front of {@code [thread] logger message}.
+     * Timestamp and pod are optional so a bare {@code *INFO* ...} line is handled the same way.
+     */
     private static final Pattern AEM_ERROR_PREFIX = Pattern.compile(
-            "^\\d{2}\\.\\d{2}\\.\\d{4} \\d{2}:\\d{2}:\\d{2}\\.\\d{3} \\[[^\\]\\r\\n]*\\] (?=\\*[A-Z]+\\* )");
+            "^(?:\\d{2}\\.\\d{2}\\.\\d{4} \\d{2}:\\d{2}:\\d{2}\\.\\d{3} \\[[^\\]\\r\\n]*\\] )?"
+            + "\\*(?:TRACE|DEBUG|INFO|WARN|ERROR)\\* ");
     private static final Pattern AEM_LEVEL_MARKER = Pattern.compile("\\*(TRACE|DEBUG|INFO|WARN|ERROR)\\*");
     private static final int MARKER_SEARCH_CHARS = 200;
 
@@ -100,12 +104,13 @@ final class LogShaper {
     }
 
     /**
-     * Reshapes the line taken from the entry's message field:
+     * Reshapes the line taken from the entry's message field. Whatever Loki already shows next to
+     * the line (time, {@code level} label, {@code host} label) is not repeated in it:
      * <ul>
-     *   <li>AEM error.log: drops the leading timestamp and pod name (Loki has both, as the entry
-     *       time and the {@code host} label), leaving {@code *INFO* [thread] logger message};</li>
-     *   <li>Apache error log: puts back the module/level, pid and client that Adobe sends as
-     *       separate fields: {@code [ssl:warn] [pid 1:tid 1] [client 1.2.3.4] message}.</li>
+     *   <li>AEM error.log: drops the leading timestamp, pod name and {@code *LEVEL*} marker,
+     *       leaving {@code [thread] logger message};</li>
+     *   <li>Apache error log: puts back the module, pid and client that Adobe sends as separate
+     *       fields, without the level: {@code [ssl] [pid 1:tid 1] [client 1.2.3.4] message}.</li>
      * </ul>
      * Anything else is returned unchanged.
      */
@@ -116,12 +121,21 @@ final class LogShaper {
         }
         if (sourceType.endsWith("httpderror") && item != null && item.isObject()) {
             final StringBuilder b = new StringBuilder(line.length() + 64);
-            appendBracketed(b, "", text(item, "level"));
+            appendBracketed(b, "", module(text(item, "level")));
             appendBracketed(b, "pid ", text(item, "pid"));
             appendBracketed(b, "client ", text(item, "client"));
             return b.length() == 0 ? line : b.append(line).toString();
         }
         return line;
+    }
+
+    /** {@code ssl} from {@code ssl:warn}; null when the value has no module part. */
+    private static String module(String level) {
+        if (level == null) {
+            return null;
+        }
+        final int colon = level.lastIndexOf(':');
+        return colon > 0 ? level.substring(0, colon) : null;
     }
 
     private static void appendBracketed(StringBuilder b, String prefix, String value) {

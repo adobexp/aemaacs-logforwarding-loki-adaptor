@@ -45,8 +45,8 @@ The log line (`line.reformat=true`, the default):
 
 | Log | Line in Loki |
 |---|---|
-| `aemerror` | `*WARN* [thread] logger message`. The leading timestamp and pod name are dropped; they are in the entry time and the `host` label. |
-| `httpderror` | `[ssl:warn] [pid 1:tid 1] [client 1.2.3.4] message`. Adobe sends the module, level, pid and client as separate fields; they are put back in front of the message. |
+| `aemerror` | `[thread] logger message`. The leading timestamp, pod name and `*LEVEL*` marker are dropped; Loki already shows them as the entry time and the `host` and `level` labels. |
+| `httpderror` | `[ssl] [pid 1:tid 1] [client 1.2.3.4] message`. Adobe sends the module, pid and client as separate fields; they are put back in front of the message. The level is in the `level` label. |
 | `aemaccess`, `aemrequest`, `aemdispatcher`, `httpdaccess`, `aemcdn` | The structured entry as compact JSON, minus the fields that became labels. Use `\| json` to query it. |
 
 The entry time is Adobe's `date` field (epoch seconds, kept to the microsecond), else parsed

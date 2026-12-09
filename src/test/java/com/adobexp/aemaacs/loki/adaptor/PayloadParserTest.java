@@ -138,7 +138,7 @@ class PayloadParserTest {
                 + "\"msg\":\"09.12.2026 08:55:37.241 [cm-p1-e2-aem-author-abc] *WARN* [sling-default-2] "
                 + "com.example.Foo Something odd\"}]";
         final LogEntry e = parse(config(Map.of()), json, null).entries.get(0);
-        assertEquals("*WARN* [sling-default-2] com.example.Foo Something odd", e.line);
+        assertEquals("[sling-default-2] com.example.Foo Something odd", e.line);
         assertEquals("WARN", e.labels.get("level"));
         assertEquals("cm-p1-e2-aem-author-abc", e.labels.get("host"));
         assertEquals(t.getEpochSecond() * 1_000_000_000L + 241_000_000L, e.timestampNanos, "exact event time");
@@ -149,7 +149,7 @@ class PayloadParserTest {
         final String json = "[\"09.12.2026 08:55:37.241 [pod] *ERROR* [main] com.example.Bar boom\"]";
         final LogEntry e = parse(config(Map.of()), json, "aemerror").entries.get(0);
         assertEquals("ERROR", e.labels.get("level"));
-        assertEquals("*ERROR* [main] com.example.Bar boom", e.line);
+        assertEquals("[main] com.example.Bar boom", e.line);
     }
 
     @Test
@@ -158,9 +158,22 @@ class PayloadParserTest {
                 + "Session Cache is not configured\",\"aem_tier\":\"publish\",\"level\":\"ssl:warn\","
                 + "\"sourcetype\":\"httpderror\",\"pod_name\":\"p1\",\"pid\":\"1:tid 1\",\"client\":\"10.0.0.1\"}]";
         final LogEntry e = parse(config(Map.of()), json, null).entries.get(0);
-        assertEquals("[ssl:warn] [pid 1:tid 1] [client 10.0.0.1] AH01873: Init: Session Cache is not configured",
+        assertEquals("[ssl] [pid 1:tid 1] [client 10.0.0.1] AH01873: Init: Session Cache is not configured",
                 e.line);
         assertEquals("WARN", e.labels.get("level"));
+    }
+
+    @Test
+    void levelOnlyMarkerIsStrippedAndLevelWithoutModuleIsOmitted() throws IOException {
+        final String json = "[{\"sourcetype\":\"aemerror\",\"msg\":\"*INFO* [main] c.F hi\"},"
+                + "{\"sourcetype\":\"aemerror\",\"msg\":\"\\tat com.example.Foo.bar(Foo.java:1)\"},"
+                + "{\"sourcetype\":\"httpderror\",\"level\":\"warn\",\"pid\":\"7\",\"message\":\"m\"}]";
+        final List<LogEntry> es = parse(config(Map.of()), json, null).entries;
+        assertEquals("[main] c.F hi", es.get(0).line);
+        assertEquals("INFO", es.get(0).labels.get("level"));
+        assertEquals("\tat com.example.Foo.bar(Foo.java:1)", es.get(1).line, "continuation lines unchanged");
+        assertEquals("[pid 7] m", es.get(2).line);
+        assertEquals("WARN", es.get(2).labels.get("level"));
     }
 
     @Test
