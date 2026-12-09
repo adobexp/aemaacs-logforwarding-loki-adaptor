@@ -1,102 +1,277 @@
-// Job-1: aemaacs-loki-adaptor-release
+// =============================================================================
+//  aemaacs-logforwarding-loki-adaptor - BUILD & RELEASE Jenkinsfile
+// -----------------------------------------------------------------------------
+//  Flow:
+//    1. Clean workspace and check out main
+//    2. Build and test the current SNAPSHOT
+//    3. If RELEASE_BUILD == false -> finish SUCCESS
+//    4. Validate the versions, check that the tag is free and that the GitHub token
+//       can push to the repository
+//    5. Set the POM version to RELEASE_VERSION, build and test, commit
+//       "[release] Release X.Y.Z", tag vX.Y.Z on that commit, push both
+//    6. Publish the GitHub Release (ci/github-release.sh): tarball, jar and SHA256SUMS,
+//       release notes generated from the commit messages since the previous tag
+//    7. Set the POM version to NEXT_DEV_VERSION, build, commit
+//       "ci: bump version to <next> [skip ci]" and push
 //
-// Releases the adaptor from main:
-//   1. mvn release:prepare - runs the tests, tags vX.Y.Z, bumps to the next -SNAPSHOT, pushes both
-//   2. builds the tagged version
-//   3. publishes a GitHub Release with the deployable tar.gz, the jar and SHA256SUMS
+//  Release artifacts (GitHub Releases):
+//    target/aemaacs-logforwarding-loki-adaptor-<version>-dist.tar.gz
+//    target/aemaacs-logforwarding-loki-adaptor-<version>.jar
+//    target/SHA256SUMS
 //
-// Jenkins credentials used:
-//   github-adobexp-ssh            SSH key with push access to adobexp/aemaacs-logforwarding-loki-adaptor
-//   github-adobexp-release-token  Secret text: GitHub token with "Contents: read and write" on the repo
-// Agent requirements: git, JDK 11+, Maven 3.9+, curl, python3.
+//  Required Jenkins credentials:
+//    - github-sharadtech-token : GitHub PAT with contents:write on this repository
+//                                (push release commit + tag, create the release)
+//  Required Jenkins Config File (Manage Jenkins -> Managed files):
+//    - CentralMavenGlobalSettings (id d1dc66d8-955b-4f5b-b2bf-f30503ecef8b)
+//  Required Jenkins tools: JDK-17, MAVEN-3.9.11
+//  Required plugins: Pipeline Utility Steps, Credentials Binding, Config File Provider, Git
+//  Agent requirements: git, curl, python3, sha256sum
+// =============================================================================
 
 pipeline {
     agent any
 
-    options {
-        timestamps()
-        disableConcurrentBuilds()
-        buildDiscarder(logRotator(numToKeepStr: '20'))
-        timeout(time: 30, unit: 'MINUTES')
+    tools {
+        jdk 'JDK-17'
+        maven 'MAVEN-3.9.11'
     }
 
     parameters {
-        string(name: 'RELEASE_VERSION', defaultValue: '',
-               description: 'Version to release, e.g. 1.0.0. Leave empty to release the current SNAPSHOT version.')
-        string(name: 'DEVELOPMENT_VERSION', defaultValue: '',
-               description: 'Next development version, e.g. 1.1.0-SNAPSHOT. Leave empty for the next patch version.')
+        booleanParam(
+            name: 'RELEASE_BUILD',
+            defaultValue: false,
+            description: 'If true, release RELEASE_VERSION (commit + tag vX.Y.Z), publish a GitHub Release with the deployable artifacts, then bump the POM to NEXT_DEV_VERSION.'
+        )
+        string(
+            name: 'RELEASE_VERSION',
+            defaultValue: '',
+            description: 'Version to release, e.g. 1.0.0. Leave blank to derive it from the current POM by stripping "-SNAPSHOT". Must NOT end with "-SNAPSHOT".'
+        )
+        string(
+            name: 'NEXT_DEV_VERSION',
+            defaultValue: '1.0.1-SNAPSHOT',
+            description: 'Next development version written to the POM after the release. Must end with "-SNAPSHOT". Required when RELEASE_BUILD=true.'
+        )
+    }
+
+    options {
+        buildDiscarder(logRotator(numToKeepStr: '30', artifactNumToKeepStr: '10'))
+        disableConcurrentBuilds()
+        timeout(time: 30, unit: 'MINUTES')
     }
 
     environment {
-        GITHUB_REPOSITORY = 'adobexp/aemaacs-logforwarding-loki-adaptor'
-        GIT_URL           = 'git@github.com:adobexp/aemaacs-logforwarding-loki-adaptor.git'
+        GIT_BRANCH                  = 'main'
+        GIT_USER_NAME               = 'AdobeXP CI'
+        GIT_USER_EMAIL              = 'admin@adobexp.com'
+
+        GITHUB_OWNER                = 'adobexp'
+        GITHUB_REPO                 = 'aemaacs-logforwarding-loki-adaptor'
+        GITHUB_REPOSITORY           = 'adobexp/aemaacs-logforwarding-loki-adaptor'
+        GITHUB_TOKEN_CREDENTIALS_ID = 'github-sharadtech-token'
+        // Managed file: CentralMavenGlobalSettings (Nexus mirror)
+        MAVEN_GLOBAL_SETTINGS_ID    = 'd1dc66d8-955b-4f5b-b2bf-f30503ecef8b'
+
+        MVN_CI_OPTS                 = '-B -ntp'
     }
 
     stages {
-        stage('Checkout main') {
+
+        stage('Clean Workspace') {
             steps {
                 deleteDir()
-                withCredentials([sshUserPrivateKey(credentialsId: 'github-adobexp-ssh', keyFileVariable: 'GIT_KEY')]) {
-                    sh '''
-                        export GIT_SSH_COMMAND="ssh -i $GIT_KEY -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new"
-                        git clone --branch main "$GIT_URL" .
-                        git config user.name  "Jenkins"
-                        git config user.email "jenkins@adobedam.com"
-                    '''
-                }
             }
         }
 
-        stage('Prepare release (test, tag, bump)') {
+        stage('Checkout main') {
             steps {
-                withCredentials([sshUserPrivateKey(credentialsId: 'github-adobexp-ssh', keyFileVariable: 'GIT_KEY')]) {
-                    sh '''
-                        export GIT_SSH_COMMAND="ssh -i $GIT_KEY -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new"
-                        ARGS=""
-                        [ -n "$RELEASE_VERSION" ]     && ARGS="$ARGS -DreleaseVersion=$RELEASE_VERSION"
-                        [ -n "$DEVELOPMENT_VERSION" ] && ARGS="$ARGS -DdevelopmentVersion=$DEVELOPMENT_VERSION"
-                        mvn -B -ntp release:prepare $ARGS
-                    '''
-                }
-                script {
-                    env.RELEASE_TAG = sh(returnStdout: true, script: "sed -n 's/^scm.tag=//p' release.properties").trim()
-                    if (!env.RELEASE_TAG) {
-                        error('release.properties has no scm.tag')
-                    }
-                    env.RELEASED_VERSION = env.RELEASE_TAG.replaceFirst('^v', '')
-                    currentBuild.displayName = "#${env.BUILD_NUMBER} ${env.RELEASE_TAG}"
-                }
-            }
-        }
-
-        stage('Build released version') {
-            steps {
+                checkout([
+                    $class: 'GitSCM',
+                    branches: [[name: "*/${env.GIT_BRANCH}"]],
+                    extensions: [
+                        [$class: 'CleanBeforeCheckout'],
+                        [$class: 'LocalBranch', localBranch: env.GIT_BRANCH]
+                    ],
+                    userRemoteConfigs: scm.userRemoteConfigs
+                ])
                 sh '''
-                    git checkout --quiet "$RELEASE_TAG"
-                    mvn -B -ntp clean package -DskipTests
+                    set -eu
+                    git checkout "${GIT_BRANCH}"
+                    git fetch --tags origin "${GIT_BRANCH}"
+                    git reset --hard "origin/${GIT_BRANCH}"
+                    git --no-pager log -1 --oneline
                 '''
             }
         }
 
-        stage('Publish GitHub Release') {
+        stage('Build and test SNAPSHOT') {
             steps {
-                withCredentials([string(credentialsId: 'github-adobexp-release-token', variable: 'GH_TOKEN')]) {
-                    sh 'bash ci/github-release.sh "$RELEASED_VERSION"'
+                script {
+                    def snapshotVersion = readMavenPom(file: 'pom.xml').version
+                    if (!snapshotVersion?.endsWith('-SNAPSHOT')) {
+                        error "Expected the POM version to end with '-SNAPSHOT' but found '${snapshotVersion}'."
+                    }
+                    env.SNAPSHOT_VERSION = snapshotVersion
+                    currentBuild.displayName = "#${env.BUILD_NUMBER} • ${snapshotVersion}"
+                }
+                configFileProvider([configFile(fileId: env.MAVEN_GLOBAL_SETTINGS_ID, variable: 'MAVEN_SETTINGS')]) {
+                    sh '''
+                        set -eu
+                        mvn -version
+                        mvn -s "${MAVEN_SETTINGS}" ${MVN_CI_OPTS} clean verify
+                        ls -la target/*-dist.tar.gz
+                    '''
+                }
+            }
+            post {
+                always {
+                    junit allowEmptyResults: true, testResults: 'target/surefire-reports/*.xml'
+                }
+            }
+        }
+
+        stage('Release gate') {
+            when { expression { return !params.RELEASE_BUILD } }
+            steps {
+                echo "RELEASE_BUILD=false - SNAPSHOT ${env.SNAPSHOT_VERSION} built and tested. Skipping release stages."
+                script { currentBuild.description = "SNAPSHOT ${env.SNAPSHOT_VERSION} (no release)" }
+            }
+        }
+
+        stage('Validate release') {
+            when { expression { return params.RELEASE_BUILD } }
+            steps {
+                script {
+                    def next = params.NEXT_DEV_VERSION?.trim()
+                    if (!next || !next.endsWith('-SNAPSHOT')) {
+                        error "NEXT_DEV_VERSION '${params.NEXT_DEV_VERSION}' is required and must end with '-SNAPSHOT'."
+                    }
+                    def releaseVersion = params.RELEASE_VERSION?.trim() ?: env.SNAPSHOT_VERSION.replace('-SNAPSHOT', '')
+                    if (releaseVersion.endsWith('-SNAPSHOT') || !(releaseVersion ==~ /^[0-9]+\.[0-9]+\.[0-9]+$/)) {
+                        error "RELEASE_VERSION '${releaseVersion}' must look like 1.2.3."
+                    }
+                    if (releaseVersion == next.replace('-SNAPSHOT', '')) {
+                        error "RELEASE_VERSION '${releaseVersion}' must differ from NEXT_DEV_VERSION '${next}'."
+                    }
+                    env.RELEASE_VERSION = releaseVersion
+                    env.NEXT_DEV_VERSION = next
+                    env.GIT_TAG = "v${releaseVersion}"
+                    currentBuild.displayName = "#${env.BUILD_NUMBER} • release ${releaseVersion}"
+                }
+                withCredentials([string(credentialsId: env.GITHUB_TOKEN_CREDENTIALS_ID, variable: 'GH_TOKEN')]) {
+                    sh '''
+                        set -eu
+                        if git ls-remote --exit-code --tags origin "refs/tags/${GIT_TAG}" >/dev/null 2>&1; then
+                            echo "Tag ${GIT_TAG} already exists on origin." >&2
+                            exit 1
+                        fi
+                        GH_TOKEN="$(printf '%s' "${GH_TOKEN}" | sed 's/[[:space:]]*$//')"
+                        PERM=$(curl -fsS -H "Authorization: Bearer ${GH_TOKEN}" -H "Accept: application/vnd.github+json" \
+                                 "https://api.github.com/repos/${GITHUB_REPOSITORY}" \
+                               | python3 -c "import json,sys; print(json.load(sys.stdin).get('permissions',{}).get('push',False))")
+                        if [ "${PERM}" != "True" ]; then
+                            echo "GitHub token ${GITHUB_TOKEN_CREDENTIALS_ID} cannot push to ${GITHUB_REPOSITORY}." >&2
+                            exit 1
+                        fi
+                        echo "Releasing ${RELEASE_VERSION} (tag ${GIT_TAG}); next version ${NEXT_DEV_VERSION}"
+                    '''
+                }
+            }
+        }
+
+        stage('Release commit and tag') {
+            when { expression { return params.RELEASE_BUILD } }
+            steps {
+                configFileProvider([configFile(fileId: env.MAVEN_GLOBAL_SETTINGS_ID, variable: 'MAVEN_SETTINGS')]) {
+                    sh '''
+                        set -eu
+                        mvn -s "${MAVEN_SETTINGS}" ${MVN_CI_OPTS} versions:set \
+                            -DnewVersion="${RELEASE_VERSION}" -DgenerateBackupPoms=false
+                        mvn -s "${MAVEN_SETTINGS}" ${MVN_CI_OPTS} clean verify
+                        ls -la "target/aemaacs-logforwarding-loki-adaptor-${RELEASE_VERSION}-dist.tar.gz" \
+                               "target/aemaacs-logforwarding-loki-adaptor-${RELEASE_VERSION}.jar"
+                    '''
+                }
+                withCredentials([string(credentialsId: env.GITHUB_TOKEN_CREDENTIALS_ID, variable: 'GH_TOKEN')]) {
+                    sh '''
+                        set -eu
+                        GH_TOKEN="$(printf '%s' "${GH_TOKEN}" | sed 's/[[:space:]]*$//')"
+                        git config user.name  "${GIT_USER_NAME}"
+                        git config user.email "${GIT_USER_EMAIL}"
+                        git add pom.xml
+                        git commit -m "[release] Release ${RELEASE_VERSION}"
+                        git tag -a "${GIT_TAG}" -m "Release ${RELEASE_VERSION}"
+                        # Token only on the command line of this push (masked by Jenkins), never in .git/config.
+                        git push "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" \
+                            "HEAD:refs/heads/${GIT_BRANCH}" "refs/tags/${GIT_TAG}"
+                    '''
+                }
+            }
+        }
+
+        stage('Publish GitHub Release') {
+            when { expression { return params.RELEASE_BUILD } }
+            steps {
+                withCredentials([string(credentialsId: env.GITHUB_TOKEN_CREDENTIALS_ID, variable: 'GH_TOKEN')]) {
+                    sh '''
+                        set -eu
+                        GH_TOKEN="$(printf '%s' "${GH_TOKEN}" | sed 's/[[:space:]]*$//')"
+                        export GH_TOKEN
+                        bash ci/github-release.sh "${RELEASE_VERSION}"
+                    '''
+                }
+                archiveArtifacts artifacts: "target/aemaacs-logforwarding-loki-adaptor-${env.RELEASE_VERSION}-dist.tar.gz, target/aemaacs-logforwarding-loki-adaptor-${env.RELEASE_VERSION}.jar, target/SHA256SUMS",
+                                 fingerprint: true,
+                                 onlyIfSuccessful: true
+            }
+        }
+
+        stage('Bump to NEXT_DEV_VERSION') {
+            when { expression { return params.RELEASE_BUILD } }
+            steps {
+                configFileProvider([configFile(fileId: env.MAVEN_GLOBAL_SETTINGS_ID, variable: 'MAVEN_SETTINGS')]) {
+                    sh '''
+                        set -eu
+                        mvn -s "${MAVEN_SETTINGS}" ${MVN_CI_OPTS} versions:set \
+                            -DnewVersion="${NEXT_DEV_VERSION}" -DgenerateBackupPoms=false
+                        mvn -s "${MAVEN_SETTINGS}" ${MVN_CI_OPTS} clean package -DskipTests
+                    '''
+                }
+                withCredentials([string(credentialsId: env.GITHUB_TOKEN_CREDENTIALS_ID, variable: 'GH_TOKEN')]) {
+                    sh '''
+                        set -eu
+                        GH_TOKEN="$(printf '%s' "${GH_TOKEN}" | sed 's/[[:space:]]*$//')"
+                        git add pom.xml
+                        git commit -m "ci: bump version to ${NEXT_DEV_VERSION} [skip ci]"
+                        git push "https://x-access-token:${GH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" \
+                            "HEAD:refs/heads/${GIT_BRANCH}"
+                    '''
+                }
+            }
+        }
+
+        stage('Finish') {
+            steps {
+                script {
+                    if (params.RELEASE_BUILD) {
+                        echo '==============================================================='
+                        echo " Released version : ${env.RELEASE_VERSION}"
+                        echo " GitHub release   : https://github.com/${env.GITHUB_REPOSITORY}/releases/tag/${env.GIT_TAG}"
+                        echo " Next dev version : ${env.NEXT_DEV_VERSION}"
+                        echo '==============================================================='
+                        currentBuild.description = "Released ${env.RELEASE_VERSION} -> GitHub Releases -> ${env.NEXT_DEV_VERSION}"
+                    } else {
+                        echo "SNAPSHOT build completed successfully: ${env.SNAPSHOT_VERSION}"
+                    }
                 }
             }
         }
     }
 
     post {
-        success {
-            archiveArtifacts artifacts: 'target/*-dist.tar.gz, target/aemaacs-logforwarding-loki-adaptor-*.jar, target/SHA256SUMS',
-                             excludes: 'target/original-*'
-            script {
-                currentBuild.description = "https://github.com/${env.GITHUB_REPOSITORY}/releases/tag/${env.RELEASE_TAG}"
-            }
-        }
-        always {
-            sh 'rm -f release.properties pom.xml.releaseBackup || true'
+        failure {
+            echo "FAILURE: job failed at stage '${env.STAGE_NAME}'."
         }
     }
 }

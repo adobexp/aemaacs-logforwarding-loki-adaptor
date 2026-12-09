@@ -163,16 +163,25 @@ This produces:
 
 ## Release
 
-[`ci/Jenkinsfile.release`](ci/Jenkinsfile.release) does the following:
+[`ci/Jenkinsfile.release`](ci/Jenkinsfile.release) is a Jenkins pipeline with three parameters:
+`RELEASE_BUILD`, `RELEASE_VERSION` and `NEXT_DEV_VERSION`.
 
-1. runs `mvn release:prepare` (tests, tag `vX.Y.Z`, next `-SNAPSHOT`, push);
-2. builds the tag;
-3. runs [`ci/github-release.sh`](ci/github-release.sh), which publishes a **GitHub Release** with the tarball, the jar and `SHA256SUMS`. The release notes are generated from the commit messages.
+- **`RELEASE_BUILD=false`:** builds and tests the current SNAPSHOT only.
+- **`RELEASE_BUILD=true`:**
+  1. checks the versions, that the tag is free, and that the token can push;
+  2. sets the POM to the release version, builds and tests it;
+  3. commits `[release] Release X.Y.Z`, tags `vX.Y.Z` on that commit and pushes both;
+  4. runs [`ci/github-release.sh`](ci/github-release.sh), which publishes a **GitHub Release** with the tarball, the jar and `SHA256SUMS`;
+  5. bumps the POM to `NEXT_DEV_VERSION` and pushes `ci: bump version to … [skip ci]`.
 
-| Jenkins credential | Type | Used for |
-|---|---|---|
-| `github-adobexp-ssh` | SSH private key (deploy key with write access) | Pushing release commits and tags |
-| `github-adobexp-release-token` | Secret text | GitHub API: create the release and upload assets |
+The release notes list the full message of every commit since the previous tag, except the
+release bookkeeping commits. Write commit messages with that in mind.
+
+| Jenkins requirement | Purpose |
+|---|---|
+| Credential `github-sharadtech-token` (secret text) | GitHub token with contents:write: push the release commit and tag, create the release |
+| Tools `JDK-17`, `MAVEN-3.9.11` | Build |
+| Managed file `CentralMavenGlobalSettings` | Maven mirror settings |
 
 Deployment to a server is environment-specific and is not part of this repository. Any
 deployment job only needs to download the release tarball, verify it against `SHA256SUMS`

@@ -4,8 +4,9 @@
 #
 #   GH_TOKEN=... ci/github-release.sh <version>      # e.g. 1.0.0 (tag v1.0.0 must exist)
 #
-# Release notes: every non-[maven-release-plugin] commit since the previous v* tag, with its
-# full message, followed by the artifact list and deployment instructions.
+# Release notes: every commit since the previous v* tag, with its full message, except the
+# release bookkeeping commits ([release] ..., ci: bump version ..., [maven-release-plugin] ...),
+# followed by the artifact list and deployment instructions.
 # Requires: git, curl, python3, sha256sum. Idempotent: re-running replaces the assets.
 
 set -euo pipefail
@@ -38,7 +39,7 @@ for rec in raw.split("\x1e"):
     if not rec:
         continue
     sha, subject, body = (rec.split("\x1f") + ["", ""])[:3]
-    if subject.startswith("[maven-release-plugin]"):
+    if subject.startswith(("[maven-release-plugin]", "[release]", "ci: bump version")):
         continue
     body = "\n".join(l for l in body.strip().splitlines() if not l.lower().startswith("co-authored-by:")).strip()
     out.append(f"### {subject}\n" + (f"\n{body}\n" if body else "") + f"\n_Commit {sha[:7]}_\n")
